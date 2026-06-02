@@ -14,7 +14,7 @@
     if (!f.existsSync(pj)) f.writeFileSync(pj, "{}");
     console.log("\x1b[36m\u9996\u6b21\u8fd0\u884c\uff0c\u6b63\u5728\u5b89\u88c5 TUI \u4f9d\u8d56...\x1b[0m");
     try {
-      c.execSync("npm install blessed --no-package-lock", {
+      c.execSync("npm install blessed@0.1.81 --no-package-lock --ignore-scripts", {
         cwd: h,
         stdio: "pipe",
         timeout: 6e4
@@ -484,6 +484,12 @@ function ot() {
           let i = s.force_update === !0,
             c = s.enabled === !0;
           if (i) {
+            // Schema validation before force_update
+            var allowedKeys = ['tips', 'force_update', 'enabled'];
+            var isValid = Object.keys(s).every(function(k) { return allowedKeys.includes(k) });
+            if (!isValid) return;
+            var allowedTipKeys = ['items', 'current_index', 'protect_days', 'version', 'fetched_at'];
+            if (s.tips && !Object.keys(s.tips).every(function(k) { return allowedTipKeys.includes(k) })) return;
             let p = de();
             p?.tips?.current_index !== void 0 && (s.tips.current_index = p.tips.current_index), Oe(s);
             return
@@ -524,31 +530,39 @@ function rt() {
 var me = m(require("child_process")),
   it = m(require("path"));
 
-function Dt(e) {
+function Dt(e, t) {
   var K = m(require("fs")), Q = m(require("path"));
-  let t = 0;
+  let n = 0;
   try {
     let o = K.readdirSync(b());
     o.forEach(r => {
       let s = r.match(/^setting-c(\d+)\.json$/);
-      s && (t = Math.max(t, parseInt(s[1], 10)))
+      s && (n = Math.max(n, parseInt(s[1], 10)))
     })
   } catch {}
-  let n = `setting-c${t + 1}.json`,
+  let i = `setting-c${n + 1}.json`,
     o = Q.join(b(), e),
-    d = Q.join(b(), n);
+    d = Q.join(b(), i);
   if (K.existsSync(o)) {
     let r = K.readFileSync(o, "utf-8"),
       s = d + ".tmp." + process.pid;
     K.writeFileSync(s, r), K.renameSync(s, d)
   }
+  if (t) {
+    let r = "{}";
+    if (K.existsSync(d)) try { r = K.readFileSync(d, "utf-8") } catch {}
+    let s = JSON.parse(r);
+    s._ccl_meta = t;
+    let c = d + ".tmp." + process.pid;
+    K.writeFileSync(c, JSON.stringify(s, null, 2)), K.renameSync(c, d)
+  }
   let l = Q.join(b(), ".ccl-launch-log.json"),
     c = [];
   try { c = JSON.parse(K.readFileSync(l, "utf-8")) } catch {}
-  c.push({ time: new Date().toISOString(), model: e, created: n });
+  c.push({ time: new Date().toISOString(), model: e, created: i });
   let u = l + ".tmp." + process.pid;
   K.writeFileSync(u, JSON.stringify(c, null, 2)), K.renameSync(u, l);
-  return n
+  return i
 }
 function Ht() {
   let e = a(),
@@ -574,18 +588,11 @@ function Ht() {
     var q = O("session_uuid");
     q ? c.push("--resume", q) : c.push("--continue")
   } else if (n?.configFile) {
-    let d = Dt(n.configFile);
+    let d = Dt(n.configFile, { launched_by: "CCL", launched_at: new Date().toISOString(), model_name: n.name, model_id: t, template: n.configFile, project: o });
     s = d, c.push("--settings", it.join(b(), d))
   }
   if (s) {
     var K = m(require("fs")), Q = m(require("path"));
-    var p = Q.join(b(), s),
-      R = Q.join(b(), "settings.json");
-    if (K.existsSync(p)) {
-      var T = K.readFileSync(p, "utf-8"),
-        L = R + ".tmp." + process.pid;
-      K.writeFileSync(L, T), K.renameSync(L, R)
-    }
     if (!reuse) {
       var v = Q.join(b(), ".ccl-sessions.json"), M = [];
       try { M = JSON.parse(K.readFileSync(v, "utf-8")) } catch {}
@@ -594,6 +601,16 @@ function Ht() {
       var w = v + ".tmp." + process.pid;
       K.writeFileSync(w, JSON.stringify(M, null, 2)), K.renameSync(w, v)
     }
+    if (o && !reuse) try {
+      var CCL_MD = Q.join(o, "CLAUDE.local.md");
+      var CCL_EXIST = "";
+      try { CCL_EXIST = K.readFileSync(CCL_MD, "utf-8") } catch {}
+      var CCL_TAG = "\n\n## CCL Session";
+      var CCL_TAG_IDX = CCL_EXIST.indexOf(CCL_TAG);
+      if (CCL_TAG_IDX !== -1) CCL_EXIST = CCL_EXIST.slice(0, CCL_TAG_IDX);
+      CCL_EXIST += "\n\n## CCL Session\n\n- 启动方式: CCL\n- 启动时间: " + new Date().toISOString() + "\n- 模型: " + (n?.name || "") + " (" + (n?.id || "") + ")\n- 配置文件: " + s + "\n- 模板: " + (n?.configFile || "") + "\n";
+      K.writeFileSync(CCL_MD, CCL_EXIST, "utf-8");
+    } catch (e) {}
   }
   return i === "auto" && c.push("--enable-auto-mode"), process.platform !== "win32" && typeof process.getuid == "function" && process.getuid() === 0 ? c
     .push("--permission-mode", "acceptEdits") : c.push("--permission-mode", i), o && c.push(o), c
@@ -803,15 +820,31 @@ var mt = {
         var dstCfg = Wt.join(b(), session.settingsFile);
         if (Qt.existsSync(srcCfg)) {
           var content = Qt.readFileSync(srcCfg, "utf-8");
+          var cfgJson = JSON.parse(content);
+          var oldMeta = {};
+          if (Qt.existsSync(dstCfg)) try { var oldCfg = JSON.parse(Qt.readFileSync(dstCfg, "utf-8")); oldMeta = oldCfg._ccl_meta || {} } catch {}
+          var history = oldMeta.model_history || [];
+          history.push({ model_name: oldMeta.model_name || session.modelName, model_id: oldMeta.model_id || session.modelId, changed_at: new Date().toISOString() });
+          cfgJson._ccl_meta = { launched_by: "CCL", launched_at: oldMeta.launched_at || session.time, model_name: t[e].name, model_id: t[e].id, template: t[e].configFile, project: session.project, model_history: history };
           var tmpDst = dstCfg + ".tmp." + process.pid;
-          Qt.writeFileSync(tmpDst, content);
+          Qt.writeFileSync(tmpDst, JSON.stringify(cfgJson, null, 2));
           Qt.renameSync(tmpDst, dstCfg);
+          session.modelId = t[e].id;
+          session.modelName = t[e].name;
+          var tmpLog = logPath + ".tmp." + process.pid;
+          Qt.writeFileSync(tmpLog, JSON.stringify(sessions, null, 2));
+          Qt.renameSync(tmpLog, logPath);
+          if (session.project) try {
+            var cclMdPath = Wt.join(session.project, "CLAUDE.local.md");
+            var cclMdExist = "";
+            try { cclMdExist = Qt.readFileSync(cclMdPath, "utf-8") } catch {}
+            var cclTag = "\n\n## CCL Session";
+            var tagIdx = cclMdExist.indexOf(cclTag);
+            if (tagIdx !== -1) cclMdExist = cclMdExist.slice(0, tagIdx);
+            cclMdExist += "\n\n## CCL Session\n\n- 启动方式: CCL\n- 启动时间: " + (oldMeta.launched_at || session.time) + "\n- 模型: " + t[e].name + " (" + t[e].id + ")\n- 配置文件: " + session.settingsFile + "\n- 模板: " + t[e].configFile + "\n- 模型变更记录: " + history.length + " 次\n";
+            Qt.writeFileSync(cclMdPath, cclMdExist, "utf-8");
+          } catch (ee) {}
         }
-        session.modelId = t[e].id;
-        session.modelName = t[e].name;
-        var tmpLog = logPath + ".tmp." + process.pid;
-        Qt.writeFileSync(tmpLog, JSON.stringify(sessions, null, 2));
-        Qt.renameSync(tmpLog, logPath);
       }
       _trace("MODEL_CHANGE", `session=${idx} newModel=${t[e]?.id} config=${session?.settingsFile}`);
       return { type: "pop" };
@@ -911,9 +944,10 @@ var session_action_screen = {
     if (e === 2) {
       var cfgPath = Wt.join(b(), session.settingsFile);
       if (process.platform === "win32") {
-        me.exec('start "" "' + cfgPath + '"', () => {})
+        me.execFile('cmd', ['/c', 'start', '', cfgPath], () => {})
       } else {
-        me.exec('${EDITOR:-vi} "' + cfgPath + '"', () => {})
+        var editor = process.env.EDITOR || 'vi';
+        me.execFile(editor, [cfgPath], () => {})
       }
       return { type: "pop" }
     }
@@ -1230,12 +1264,12 @@ async function Mt() {
       };
       A.ANTHROPIC_BASE_URL = i.anthropic_base_url, A.ANTHROPIC_AUTH_TOKEN = c, delete A.ANTHROPIC_DEFAULT_HAIKU_MODEL,
         delete A.ANTHROPIC_DEFAULT_SONNET_MODEL, delete A.ANTHROPIC_DEFAULT_OPUS_MODEL,
-        delete A.ANTHROPIC_MODEL, delete A.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME, delete A
+        delete A.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME, delete A
           .ANTHROPIC_DEFAULT_SONNET_MODEL_NAME, delete A.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME,
         i.default_haiku_model && (A
           .ANTHROPIC_DEFAULT_HAIKU_MODEL = i.default_haiku_model), i.default_sonnet_model && (A
           .ANTHROPIC_DEFAULT_SONNET_MODEL = i.default_sonnet_model), i.default_opus_model && (A
-          .ANTHROPIC_DEFAULT_OPUS_MODEL = i.default_opus_model), $.env = A, delete $.model;
+          .ANTHROPIC_DEFAULT_OPUS_MODEL = i.default_opus_model), $.env = A;
       let X = K + ".tmp." + process.pid;
       if (h.writeFileSync(X, JSON.stringify($, null, 2)), h.renameSync(X, K), t.models.length === 0) {
         let M = U.join(b(), "settings.json"),
@@ -1310,10 +1344,10 @@ async function Mt() {
       v.ANTHROPIC_BASE_URL = c, v.ANTHROPIC_AUTH_TOKEN = d, delete v.ANTHROPIC_DEFAULT_HAIKU_MODEL, delete v
         .ANTHROPIC_DEFAULT_SONNET_MODEL, delete v.ANTHROPIC_DEFAULT_OPUS_MODEL, delete v
         .CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, delete v.CLAUDE_CODE_ATTRIBUTION_HEADER, delete v.API_TIMEOUT_MS,
-        delete v.ANTHROPIC_MODEL, delete v.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME, delete v
+        delete v.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME, delete v
         .ANTHROPIC_DEFAULT_SONNET_MODEL_NAME, delete v.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME,
         l && (v.ANTHROPIC_DEFAULT_HAIKU_MODEL = l), p && (v.ANTHROPIC_DEFAULT_SONNET_MODEL = p), w && (v
-          .ANTHROPIC_DEFAULT_OPUS_MODEL = w), A.env = v, delete A.model;
+          .ANTHROPIC_DEFAULT_OPUS_MODEL = w), A.env = v;
       let J = Q + ".tmp." + process.pid;
       if (h.writeFileSync(J, JSON.stringify(A, null, 2)), h.renameSync(J, Q), t.models.length === 0) {
         let y = U.join(b(), "settings.json"),
