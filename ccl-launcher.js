@@ -587,6 +587,7 @@ function Ht() {
     c.push("--settings", it.join(b(), reuse)), s = reuse;
     var q = O("session_uuid");
     q ? c.push("--resume", q) : c.push("--continue")
+    _trace("LAUNCH", `reuse=true uuid=${q || "NONE"} cmd=${JSON.stringify(c)}`);
   } else if (n?.configFile) {
     let d = Dt(n.configFile, { launched_by: "CCL", launched_at: new Date().toISOString(), model_name: n.name, model_id: t, template: n.configFile, project: o });
     s = d, c.push("--settings", it.join(b(), d))
@@ -628,7 +629,9 @@ function ct() {
       shell: !0
     };
     n && (o.cwd = n), process.stdin.isTTY && process.stdin.setRawMode(!1);
+    _trace("LAUNCH", `spawnSync start cmd=${t} args=${JSON.stringify(e)}`);
     let r = me.spawnSync(t, e, o);
+    _trace("LAUNCH", `spawnSync done status=${r.status} reuse=${i} q=${q} project=${n}`);
     if (!i) Zt(q, n);
     process.stdout.write("\x1B[?1049l\x1B[?25h\x1B[0m"), process.exit(r.status ?? 1)
   } else {
@@ -648,32 +651,117 @@ function ct() {
 }
 
 function Zt(e, t) {
-  var n = m(require("fs")), i = m(require("path")), o = i.join(b(), "projects"), r = "", s = 0;
+  var n = m(require("fs")), i = m(require("path")), o = i.join(b(), "projects");
+  _trace("ZT", `start project=${t}`);
+  var r = "", bestMtime = 0;
   try {
-    var a = t ? n.readdirSync(o).filter(function(c) {
-      var d = t.replace(/[^a-zA-Z0-9]/g, "-");
-      return c === d || c.indexOf(d) !== -1
-    }) : n.readdirSync(o);
-    a.forEach(function(c) {
-      var d = i.join(o, c);
+    // 扫描项目目录，找最新修改的 .jsonl（= 刚结束的会话）
+    var scanDirs = [];
+    if (t) {
+      var pattern = t.replace(/[^a-zA-Z0-9]/g, "-");
+      scanDirs = n.readdirSync(o).filter(function(c) { return c === pattern });
+      if (scanDirs.length === 0) scanDirs = n.readdirSync(o).filter(function(c) { return pattern && c.indexOf(pattern) !== -1 });
+    } else {
+      scanDirs = n.readdirSync(o);
+    }
+    _trace("ZT", `scanDirs=${JSON.stringify(scanDirs)}`);
+    scanDirs.forEach(function(c) {
       try {
-        n.readdirSync(d).forEach(function(u) {
+        n.readdirSync(i.join(o, c)).forEach(function(u) {
           if (!u.endsWith(".jsonl")) return;
-          var l = n.statSync(i.join(d, u));
-          if (l.mtimeMs > e && l.mtimeMs > s) s = l.mtimeMs, r = u.replace(".jsonl", "")
+          var l = n.statSync(i.join(o, c, u));
+          if (l.mtimeMs > bestMtime) {
+            bestMtime = l.mtimeMs;
+            r = u.replace(".jsonl", "");
+          }
         })
       } catch {}
     })
-  } catch {}
+  } catch (err) { _trace("ZT", `error: ${err.message}`) }
   if (r) {
-    var u = i.join(b(), ".ccl-sessions.json"), p = [];
-    try { p = JSON.parse(n.readFileSync(u, "utf-8")) } catch {}
+    _trace("ZT", `found uuid=${r} mtime=${bestMtime}`);
+    var sessPath = i.join(b(), ".ccl-sessions.json"), p = [];
+    try { p = JSON.parse(n.readFileSync(sessPath, "utf-8")) } catch {}
     if (p.length > 0) {
       p[p.length - 1].uuid = r;
-      var f = u + ".tmp." + process.pid;
-      n.writeFileSync(f, JSON.stringify(p, null, 2)), n.renameSync(f, u)
+      var f = sessPath + ".tmp." + process.pid;
+      n.writeFileSync(f, JSON.stringify(p, null, 2)), n.renameSync(f, sessPath)
+      _trace("ZT", `saved uuid=${r} to session[${p.length - 1}]`);
     }
+  } else {
+    _trace("ZT", `no .jsonl found`);
   }
+}
+function backfillUuids(sessions) {
+  var n = m(require("fs")), i = m(require("path")), o = i.join(b(), "projects");
+  var changed = false;
+  // collect already-used UUIDs to avoid duplicates
+  var usedUuids = {};
+  sessions.forEach(function(s) { if (s.uuid) usedUuids[s.uuid] = true });
+
+  // sort sessions by time descending (newest first) for priority matching
+  var indexed = sessions.map(function(s, idx) { return { sess: s, idx: idx } });
+  indexed.sort(function(a, b) { return new Date(b.sess.time) - new Date(a.sess.time) });
+
+  indexed.forEach(function(entry) {
+    var sess = entry.sess, idx = entry.idx;
+    if (sess.uuid) return;
+    var proj = sess.project || "";
+    var pattern = proj.replace(/[^a-zA-Z0-9]/g, "-");
+    var sessionTime = new Date(sess.time).getTime();
+    var bestUuid = "", bestMtime = 0;
+    try {
+      var dirs = n.readdirSync(o).filter(function(c) { return c === pattern });
+      if (dirs.length === 0) dirs = n.readdirSync(o).filter(function(c) { return pattern && c.indexOf(pattern) !== -1 });
+      // find newest .jsonl after sessionTime that hasn't been used
+      dirs.forEach(function(c) {
+        try {
+          n.readdirSync(i.join(o, c)).forEach(function(u) {
+            if (!u.endsWith(".jsonl")) return;
+            var uuid = u.replace(".jsonl", "");
+            if (usedUuids[uuid]) return;
+            var l = n.statSync(i.join(o, c, u));
+            if (l.mtimeMs > sessionTime && l.mtimeMs > bestMtime) {
+              bestMtime = l.mtimeMs;
+              bestUuid = uuid;
+            }
+          })
+        } catch {}
+      });
+      // fallback: closest before sessionTime, within 1 hour, not used
+      if (!bestUuid && pattern) {
+        var closestUuid = "", closestDiff = Infinity;
+        dirs.forEach(function(c) {
+          try {
+            n.readdirSync(i.join(o, c)).forEach(function(u) {
+              if (!u.endsWith(".jsonl")) return;
+              var uuid = u.replace(".jsonl", "");
+              if (usedUuids[uuid]) return;
+              var l = n.statSync(i.join(o, c, u));
+              var diff = sessionTime - l.mtimeMs;
+              if (diff > 0 && diff < closestDiff) {
+                closestDiff = diff;
+                closestUuid = uuid;
+              }
+            })
+          } catch {}
+        });
+        if (closestUuid && closestDiff < 3600000) bestUuid = closestUuid;
+      }
+    } catch {}
+    if (bestUuid) {
+      sessions[idx].uuid = bestUuid;
+      usedUuids[bestUuid] = true;
+      changed = true;
+    }
+  });
+  if (changed) {
+    var logPath = i.join(b(), ".ccl-sessions.json");
+    var tmpPath = logPath + ".tmp." + process.pid;
+    n.writeFileSync(tmpPath, JSON.stringify(sessions, null, 2));
+    n.renameSync(tmpPath, logPath);
+  }
+  return sessions;
 }
 var Ct = m(require("path"));
 var at = {
@@ -895,6 +983,7 @@ var sessions_screen = {
     var sessions = [];
     try { sessions = JSON.parse(Qt.readFileSync(logPath, "utf-8")) } catch {}
     if (sessions.length === 0) return [];
+    sessions = backfillUuids(sessions);
     return sessions.map((s, i) => {
       var d = new Date(s.time);
       var ts = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2,
@@ -903,7 +992,8 @@ var sessions_screen = {
       var md = Xt(s.modelName || "", 10);
       var sf = Xt(s.settingsFile || "", 18);
       var pj = s.project || "当前目录";
-      return `[${ts}]  ${nm}${md}${sf}${pj}`;
+      var sid = s.uuid ? " " + s.uuid : "";
+      return `[${ts}]  ${nm}${md}${sf}${pj}${sid}`;
     })
   },
   onSelect(e) {
